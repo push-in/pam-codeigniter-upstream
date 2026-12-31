@@ -167,8 +167,6 @@ class BaseBuilder
     protected $QBWhereGroupStarted = false;
 
     /**
-     * QB WHERE group count
-     *
      * @var int
      */
     protected $QBWhereGroupCount = 0;
@@ -233,8 +231,6 @@ class BaseBuilder
     ];
 
     /**
-     * COUNT string
-     *
      * @used-by CI_DB_driver::count_all()
      * @used-by BaseBuilder::count_all_results()
      *
@@ -521,7 +517,7 @@ class BaseBuilder
     /**
      * Adds a subquery to the selection
      */
-    public function selectSubquery(BaseBuilder $subquery, string $as): self
+    public function selectSubquery(self $subquery, string $as): self
     {
         $this->QBSelect[] = $this->buildSubquery($subquery, true, $as);
 
@@ -630,7 +626,7 @@ class BaseBuilder
      * @param BaseBuilder $from  Expected subquery
      * @param string      $alias Subquery alias
      */
-    public function fromSubquery(BaseBuilder $from, string $alias): self
+    public function fromSubquery(self $from, string $alias): self
     {
         $table = $this->buildSubquery($from, true, $alias);
 
@@ -2376,12 +2372,12 @@ class BaseBuilder
             $this->resetSelect();
             $this->binds         = [];
             $this->bindsKeyCount = [];
-        } elseif (! isset($this->QBOrderBy)) {
-            $this->QBOrderBy = $orderBy;
-        }
+        } else {
+            $this->QBOrderBy ??= $orderBy;
 
-        // Restore the LIMIT setting
-        $this->QBLimit = $limit;
+            // Restore the LIMIT setting
+            $this->QBLimit = $limit;
+        }
 
         $row = $result instanceof ResultInterface ? $result->getRow() : null;
 
@@ -2688,7 +2684,7 @@ class BaseBuilder
     /**
      * Set table alias for dataset pseudo table.
      */
-    private function setAlias(string $alias): BaseBuilder
+    private function setAlias(string $alias): self
     {
         if ($alias !== '') {
             $this->db->addTableAlias($alias);
@@ -2784,13 +2780,13 @@ class BaseBuilder
      * @param BaseBuilder|RawSql       $query
      * @param list<string>|string|null $columns an array or comma delimited string of columns
      */
-    public function setQueryAsData($query, ?string $alias = null, $columns = null): BaseBuilder
+    public function setQueryAsData($query, ?string $alias = null, $columns = null): self
     {
         if (is_string($query)) {
             throw new InvalidArgumentException('$query parameter must be BaseBuilder or RawSql class.');
         }
 
-        if ($query instanceof BaseBuilder) {
+        if ($query instanceof self) {
             $query = $query->getCompiledSelect();
         } elseif ($query instanceof RawSql) {
             $query = $query->__toString();
@@ -2843,7 +2839,7 @@ class BaseBuilder
      */
     protected function formatValues(array $values): array
     {
-        return array_map(static fn ($index): string => '(' . implode(',', $index) . ')', $values);
+        return array_map(static fn (array $index): string => '(' . implode(',', $index) . ')', $values);
     }
 
     /**
@@ -4441,7 +4437,7 @@ class BaseBuilder
      */
     protected function isSubquery($value): bool
     {
-        return $value instanceof BaseBuilder || $value instanceof Closure;
+        return $value instanceof self || $value instanceof Closure;
     }
 
     /**

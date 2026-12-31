@@ -17,6 +17,7 @@ use App\Controllers\Home;
 use CodeIgniter\Config\Factories;
 use CodeIgniter\Config\Services;
 use CodeIgniter\Debug\Timer;
+use CodeIgniter\Debug\Toolbar\Collectors\Database as DatabaseCollector;
 use CodeIgniter\Events\Events;
 use CodeIgniter\Exceptions\PageNotFoundException;
 use CodeIgniter\Exceptions\RuntimeException;
@@ -25,6 +26,7 @@ use CodeIgniter\HTTP\Method;
 use CodeIgniter\HTTP\Response;
 use CodeIgniter\HTTP\ResponseInterface;
 use CodeIgniter\Router\RouteCollection;
+use CodeIgniter\Session\Session;
 use CodeIgniter\Test\CIUnitTestCase;
 use CodeIgniter\Test\Filters\CITestStreamFilter;
 use CodeIgniter\Test\Mock\MockCodeIgniter;
@@ -33,7 +35,9 @@ use Config\Cache;
 use Config\Filters as FiltersConfig;
 use Config\Modules;
 use Config\Routing;
+use Config\WorkerMode;
 use Kint\Renderer\RichRenderer;
+use Locale;
 use Override;
 use PHPUnit\Framework\Attributes\BackupGlobals;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -1397,6 +1401,18 @@ final class CodeIgniterTest extends CIUnitTestCase
         $this->assertTrue(RichRenderer::$needs_pre_render);
     }
 
+    public function testResetForWorkerModeReEnablesFilters(): void
+    {
+        $codeigniter = new MockCodeIgniter(new App());
+
+        $codeigniter->disableFilters();
+        $this->assertFalse($this->getPrivateProperty($codeigniter, 'enableFilters'));
+
+        $codeigniter->resetForWorkerMode();
+
+        $this->assertTrue($this->getPrivateProperty($codeigniter, 'enableFilters'));
+    }
+
     public function testResetForWorkerModeClearsExceptionsState(): void
     {
         $this->resetServices();
@@ -1412,6 +1428,111 @@ final class CodeIgniterTest extends CIUnitTestCase
         $this->assertNull($this->getPrivateProperty($exceptions, 'exceptionCaughtByExceptionHandler'));
         $this->assertNull($this->getPrivateProperty($exceptions, 'request'));
         $this->assertNull($this->getPrivateProperty($exceptions, 'response'));
+    }
+
+    public function testResetForWorkerModeRestoresDefaultLocaleAndTimezone(): void
+    {
+        $this->resetServices();
+
+        $config                = new App();
+        $config->defaultLocale = 'en';
+        $config->appTimezone   = 'UTC';
+
+        $codeigniter = new MockCodeIgniter($config);
+        $codeigniter->initialize();
+
+        // A request changes the server-wide default locale and timezone.
+        Locale::setDefault('id');
+        date_default_timezone_set('Asia/Jakarta');
+
+        $this->assertSame('id', Locale::getDefault());
+        $this->assertSame('Asia/Jakarta', date_default_timezone_get());
+
+        $codeigniter->resetForWorkerMode();
+
+        $this->assertSame('en', Locale::getDefault());
+        $this->assertSame('UTC', date_default_timezone_get());
+    }
+
+    public function testPrepareForWorkerRequestReadsTheRequestFromTheSuperglobals(): void
+    {
+        $this->resetServices();
+
+        $codeigniter = new MockCodeIgniter(new App());
+        $this->setPrivateProperty($codeigniter, 'request', service('request'));
+        $this->setPrivateProperty($codeigniter, 'output', 'previous request');
+
+        $_SERVER['REQUEST_URI'] = '/posts?page=2'; // @phpstan-ignore codeigniter.superglobalsOffsetAssign (a worker server fills the live superglobals for each request)
+        $_GET                   = ['page' => '2']; // @phpstan-ignore codeigniter.superglobalsGlobalAssign (a worker server fills the live superglobals for each request)
+        $_POST                  = ['title' => 'Hello']; // @phpstan-ignore codeigniter.superglobalsGlobalAssign (a worker server fills the live superglobals for each request)
+        $_COOKIE                = ['theme' => 'dark']; // @phpstan-ignore codeigniter.superglobalsGlobalAssign (a worker server fills the live superglobals for each request)
+        $_FILES                 = ['avatar' => ['name' => 'me.png', 'type' => 'image/png', 'tmp_name' => '/tmp/php1', 'error' => UPLOAD_ERR_OK, 'size' => 1]]; // @phpstan-ignore codeigniter.superglobalsGlobalAssign (a worker server fills the live superglobals for each request)
+        $_REQUEST               = ['page' => '2', 'title' => 'Hello']; // @phpstan-ignore codeigniter.superglobalsGlobalAssign (a worker server fills the live superglobals for each request)
+
+        $codeigniter->prepareForWorkerRequest();
+
+        $this->assertNull($this->getPrivateProperty($codeigniter, 'request'));
+        $this->assertNull($this->getPrivateProperty($codeigniter, 'output'));
+
+        $superglobals = service('superglobals');
+        $this->assertSame('/posts?page=2', $superglobals->server('REQUEST_URI'));
+        $this->assertSame('2', $superglobals->get('page'));
+        $this->assertSame('Hello', $superglobals->post('title'));
+        $this->assertSame('dark', $superglobals->cookie('theme'));
+        $this->assertSame('Hello', $superglobals->request('title'));
+        $this->assertSame('me.png', $superglobals->getFilesArray()['avatar']['name']);
+    }
+
+    public function testPrepareForWorkerRequestRefreshesTheSuperglobalsBeforeTheReset(): void
+    {
+        $this->resetServices();
+
+        service('superglobals')->setGetArray(['page' => '1']);
+        $_GET = ['page' => '2']; // @phpstan-ignore codeigniter.superglobalsGlobalAssign (a worker server fills the live superglobals for each request)
+
+        $codeigniter = new class (new App()) extends MockCodeIgniter {
+            public ?string $pageSeenByReset = null;
+
+            #[Override]
+            public function initialize(): void
+            {
+                $this->pageSeenByReset = service('superglobals')->get('page');
+
+                parent::initialize();
+            }
+        };
+
+        $codeigniter->prepareForWorkerRequest();
+
+        $this->assertSame('2', $codeigniter->pageSeenByReset);
+    }
+
+    public function testCleanupAfterWorkerRequestResetsServicesFactoriesAndEvents(): void
+    {
+        $this->resetServices();
+
+        $workerConfig                      = new WorkerMode();
+        $workerConfig->resetEventListeners = ['worker-test'];
+
+        $superglobals = service('superglobals');
+        service('typography');
+        config(App::class)->baseURL = 'http://changed.example.com/';
+        Events::on('worker-test', static fn (): bool => true);
+        $this->setPrivateProperty(DatabaseCollector::class, 'queries', [['query' => 'SELECT 1']]);
+
+        $session = $this->createMock(Session::class);
+        $session->expects($this->once())->method('close');
+        Services::injectMock('session', $session);
+
+        $codeigniter = new MockCodeIgniter(new App());
+        $codeigniter->cleanupAfterWorkerRequest($workerConfig);
+
+        $this->assertFalse(Services::has('typography'));
+        $this->assertFalse(Services::has('session'));
+        $this->assertSame($superglobals, service('superglobals'));
+        $this->assertNotSame('http://changed.example.com/', config(App::class)->baseURL);
+        $this->assertSame([], Events::listeners('worker-test'));
+        $this->assertSame([], $this->getPrivateProperty(DatabaseCollector::class, 'queries'));
     }
 
     public function testGatherOutputCalledOnceWhenControllerReturnsResponse(): void

@@ -95,22 +95,16 @@ abstract class BaseConnection implements ConnectionInterface
     protected $port = '';
 
     /**
-     * Hostname
-     *
      * @var string
      */
     protected $hostname;
 
     /**
-     * Username
-     *
      * @var string
      */
     protected $username;
 
     /**
-     * Password
-     *
      * @var string
      */
     protected $password;
@@ -130,8 +124,6 @@ abstract class BaseConnection implements ConnectionInterface
     protected $DBDriver = 'MySQLi';
 
     /**
-     * Sub-driver
-     *
      * @used-by CI_DB_pdo_driver
      *
      * @var string
@@ -248,8 +240,6 @@ abstract class BaseConnection implements ConnectionInterface
     public $connID = false;
 
     /**
-     * Result ID
-     *
      * @var false|TResult
      */
     public $resultID = false;
@@ -391,8 +381,6 @@ abstract class BaseConnection implements ConnectionInterface
     protected $aliasedTables = [];
 
     /**
-     * Query Class
-     *
      * @var string
      */
     protected $queryClass = Query::class;
@@ -2471,5 +2459,36 @@ abstract class BaseConnection implements ConnectionInterface
     public function __isset(string $key): bool
     {
         return property_exists($this, $key);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        $properties = $this->maskCredentials(get_object_vars($this));
+
+        $properties['failover'] = array_map($this->maskCredentials(...), $this->failover);
+
+        return $properties;
+    }
+
+    /**
+     * @param array<string, mixed> $settings
+     *
+     * @return array<string, mixed>
+     */
+    private function maskCredentials(array $settings): array
+    {
+        unset($settings['failover']);
+
+        foreach (['DSN', 'password'] as $key) {
+            if (($settings[$key] ?? '') !== '') {
+                unset($settings[$key]);
+                $settings[$key] = '******************';
+            }
+        }
+
+        return $settings;
     }
 }

@@ -89,6 +89,19 @@ final class LockTest extends CIUnitTestCase
         $this->assertTrue($second->acquire());
     }
 
+    public function testBlockGivesUpAfterTheWaitTime(): void
+    {
+        $first  = $this->locks->create('reports.daily-export', 60);
+        $second = $this->locks->create('reports.daily-export', 60);
+
+        $this->assertTrue($first->acquire());
+
+        $start = hrtime(true);
+
+        $this->assertFalse($second->block(1));
+        $this->assertGreaterThanOrEqual(1_000_000_000, hrtime(true) - $start);
+    }
+
     public function testSameLockCannotBeAcquiredTwice(): void
     {
         $lock = $this->locks->create('reports.daily-export', 60);
@@ -111,6 +124,20 @@ final class LockTest extends CIUnitTestCase
 
         $this->assertTrue($second->acquire());
         $this->assertFalse($first->isAcquired());
+    }
+
+    public function testCorruptedLockFileCanBeAcquired(): void
+    {
+        file_put_contents($this->lockFile('reports.daily-export'), 'not-json');
+
+        $this->assertTrue($this->locks->create('reports.daily-export', 60)->acquire());
+    }
+
+    public function testOwnerThatCannotBeEncodedDoesNotAcquireLock(): void
+    {
+        $lock = $this->locks->restore('reports.daily-export', "\xB1\x31", 60);
+
+        $this->assertFalse($lock->acquire());
     }
 
     public function testOnlyOwnerCanReleaseLock(): void
